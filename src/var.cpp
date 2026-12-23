@@ -2811,8 +2811,15 @@ uint32_t jitc_var_block_prefix_reduce(ReduceOp op,
     JitBackend backend = (JitBackend) v->backend;
     uint32_t size = v->size;
 
-    if (v->is_literal()) {
-        if (op == ReduceOp::Max || op == ReduceOp::Min) {
+    if (block_size == 0 || block_size > size)
+        jitc_raise("jit_var_block_prefix_reduce(): invalid block size (size=%u, "
+                   "block_size=%u)!", size, block_size);
+
+    // The following shortcuts do not apply if the last block is incomplete and
+    // processed in reverse, or if entries take on the identity element
+    bool partial = reverse && size % block_size != 0;
+    if (v->is_literal() && !partial) {
+        if ((op == ReduceOp::Max || op == ReduceOp::Min) && !exclusive) {
             jitc_var_inc_ref(index);
             return index;
         } else if (op == ReduceOp::Add) {
