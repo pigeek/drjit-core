@@ -36,6 +36,10 @@ using Int32M  = MetalArray<int32_t>;
 using UInt32M = MetalArray<uint32_t>;
 using MaskM   = MetalArray<bool>;
 using HalfM   = MetalArray<drjit::half>;
+using FloatW  = WebGPUArray<float>;
+using Int32W  = WebGPUArray<int32_t>;
+using UInt32W = WebGPUArray<uint32_t>;
+using MaskW   = WebGPUArray<bool>;
 
 #define TEST_REGISTER_CUDA(name, suffix, FloatType, ...)                       \
     int test##name##_##suffix =                                                \
@@ -65,6 +69,19 @@ using HalfM   = MetalArray<drjit::half>;
                                  MaskM, MetalArray>,                           \
                       ##__VA_ARGS__);
 
+// Define TEST_NO_WEBGPU to exclude a file that needs features which the WebGPU
+// backend lacks
+#if defined(TEST_NO_WEBGPU)
+#  define TEST_REGISTER_WEBGPU(name, suffix, FloatType, ...)
+#else
+#  define TEST_REGISTER_WEBGPU(name, suffix, FloatType, ...)                   \
+    int test##name##_##suffix =                                                \
+        test_register("test" #name#suffix,                                     \
+                      test##name<JitBackend::WebGPU, FloatType, Int32W,        \
+                                 UInt32W, MaskW, WebGPUArray>,                 \
+                      ##__VA_ARGS__);
+#endif
+
 #define TEST_CUDA(name, ...)                                                   \
     template <JitBackend Backend, typename Float, typename Int32,              \
               typename UInt32, typename Mask, template <class> class Array>    \
@@ -73,6 +90,15 @@ using HalfM   = MetalArray<drjit::half>;
     TEST_REGISTER_OPTIX(name,   _optix_fp32,    FloatC)                        \
     TEST_REGISTER_CUDA(name,    _cuda_fp16,     HalfC)                         \
     TEST_REGISTER_OPTIX(name,   _optix_fp16,    HalfC)                         \
+    template <JitBackend Backend, typename Float, typename Int32,              \
+              typename UInt32, typename Mask, template <class> class Array>    \
+    void test##name()
+
+#define TEST_WEBGPU(name, ...)                                                 \
+    template <JitBackend Backend, typename Float, typename Int32,              \
+              typename UInt32, typename Mask, template <class> class Array>    \
+    void test##name();                                                         \
+    TEST_REGISTER_WEBGPU(name,  _webgpu,   FloatW)                             \
     template <JitBackend Backend, typename Float, typename Int32,              \
               typename UInt32, typename Mask, template <class> class Array>    \
     void test##name()
@@ -98,6 +124,7 @@ using HalfM   = MetalArray<drjit::half>;
     TEST_REGISTER_LLVM(name,    _llvm_fp32,     FloatL)                        \
     TEST_REGISTER_LLVM(name,    _llvm_fp16,     HalfL)                         \
     TEST_REGISTER_METAL(name,   _metal_fp32,    FloatM)                        \
+    TEST_REGISTER_WEBGPU(name,  _webgpu_fp32,   FloatW)                        \
     template <JitBackend Backend, typename Float, typename Int32,              \
               typename UInt32, typename Mask, template <class> class Array>    \
     void test##name()
@@ -124,6 +151,7 @@ using HalfM   = MetalArray<drjit::half>;
     TEST_REGISTER_OPTIX(name,   _optix,    FloatC)                             \
     TEST_REGISTER_LLVM(name,    _llvm,     FloatL)                             \
     TEST_REGISTER_METAL(name,   _metal,    FloatM)                             \
+    TEST_REGISTER_WEBGPU(name,  _webgpu,   FloatW)                             \
     template <JitBackend Backend, typename Float, typename Int32,              \
               typename UInt32, typename Mask, template <class> class Array>    \
     void test##name()
@@ -139,6 +167,20 @@ using HalfM   = MetalArray<drjit::half>;
     void test##name()
 
 #define TEST_ALL_FLOAT_AGNOSTIC(name, ...) TEST_ALL_FP32(name, ##__VA_ARGS__)
+
+/// Can a backend represent the given type?
+constexpr bool test_supports(JitBackend backend, VarType type) {
+    switch (backend) {
+        case JitBackend::Metal:
+            return type != VarType::Float64;
+        case JitBackend::WebGPU:
+            return type == VarType::Bool || type == VarType::Float32 ||
+                   type == VarType::Int32 || type == VarType::UInt32 ||
+                   type == VarType::Int64 || type == VarType::UInt64;
+        default:
+            return true;
+    }
+}
 
 #define TEST_REDUCE_UNSUPPORTED_SKIP(command)                                  \
     try {                                                                      \

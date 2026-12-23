@@ -1,5 +1,6 @@
 #include "drjit-core/array.h"
 #include "drjit-core/jit.h"
+#define TEST_NO_WEBGPU // No frozen functions
 #include "test.h"
 
 /**

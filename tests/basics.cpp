@@ -101,14 +101,16 @@ TEST_ALL(04_load_store_float) {
                     v0 = jit_var_literal(Backend, VarType::Float32, &f1, 1 + j, k);
                     v1 = jit_var_literal(Backend, VarType::Float32, &f1234, 1 + j);
                 } else if (i == 1) {
-                    if constexpr (Backend == JitBackend::Metal) {
-                        continue; // Metal does not support float64
+                    if constexpr (!test_supports(Backend, VarType::Float64)) {
+                        continue;
                     } else {
                         double d1 = 1, d1234 = 1234;
                         v0 = jit_var_literal(Backend, VarType::Float64, &d1, 1 + j, k);
                         v1 = jit_var_literal(Backend, VarType::Float64, &d1234, 1 + j);
                     }
                 } else {
+                    if (!test_supports(Backend, VarType::Float16))
+                        continue;
                     half h1 = 1, h1234 = 1234;
                     v0 = jit_var_literal(Backend, VarType::Float16, &h1.value, 1 + j, k);
                     v1 = jit_var_literal(Backend, VarType::Float16, &h1234.value, 1 + j);
@@ -269,6 +271,9 @@ template <typename T> bool test_const_prop() {
                     if (std::abs(double(value - ref)) < 1e-5)
                         continue;
                 }
+                // WGSL implementations may ignore the sign of zero
+                if (Backend == JitBackend::WebGPU && value == Value(0) && ref == Value(0))
+                    continue;
 
                 // FIXME: See post OptiX forum post below
                 // https://forums.developer.nvidia.com/t/inconsistent-behavior-of-rcp-0-in-double-precision/358127
@@ -376,6 +381,9 @@ template <typename T> bool test_const_prop() {
                         if (op == JitOp::Div && std::abs(double(value - ref)) < 1e-2)
                             continue;
                     }
+                    // WGSL implementations may ignore the sign of zero
+                    if (Backend == JitBackend::WebGPU && value == Value(0) && ref == Value(0))
+                        continue;
                     char *v0 = strdup(jit_var_str(in[ir]));
                     char *v1 = strdup(jit_var_str(in[jr]));
                     char *v2 = strdup(jit_var_str(value_id));
@@ -469,6 +477,10 @@ template <typename T> bool test_const_prop() {
                     if (memcmp(&value, &ref, sizeof(Value)) != 0) {
                         if (op == JitOp::Fma && value == ref)
                             continue;
+                        // WGSL implementations may round twice
+                        if (Backend == JitBackend::WebGPU && IsFloat && op == JitOp::Fma &&
+                            std::abs(double(value - ref)) < 1e-6)
+                            continue;
                         char *v0 = strdup(jit_var_str(op == JitOp::Select ? in_b[ir] : in[ir]));
                         char *v1 = strdup(jit_var_str(in[jr]));
                         char *v2 = strdup(jit_var_str(in[kr]));
@@ -509,8 +521,9 @@ TEST_ALL_FLOAT_AGNOSTIC(05_const_prop) {
     using Float16 = typename Float::template ReplaceValue<drjit::half>;
 
     fail |= test_const_prop<Float32>();
-    fail |= test_const_prop<Float16>();
-    if constexpr (Backend != JitBackend::Metal)
+    if constexpr (test_supports(Backend, VarType::Float16))
+        fail |= test_const_prop<Float16>();
+    if constexpr (test_supports(Backend, VarType::Float64))
         fail |= test_const_prop<Array<double>>();
     fail |= test_const_prop<UInt32>();
     fail |= test_const_prop<Int32>();
@@ -568,11 +581,9 @@ TEST_ALL_FLOAT_AGNOSTIC(06_cast) {
                 if (type_sizes[(int) source_type] == 0 ||
                     type_sizes[(int) target_type] == 0)
                     continue;
-                if constexpr (Backend == JitBackend::Metal) {
-                    if (source_type == VarType::Float64 ||
-                        target_type == VarType::Float64)
-                        continue;
-                }
+                if (!test_supports(Backend, source_type) ||
+                    !test_supports(Backend, target_type))
+                    continue;
 
                 // Booleans can only be bitcast to and from boolean.
                 if (reinterpret && (source_bool ? 0 : type_sizes[(int) source_type]) !=

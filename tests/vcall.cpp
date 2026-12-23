@@ -1,4 +1,5 @@
 #include "drjit-core/jit.h"
+#define TEST_NO_WEBGPU // No indirect calls
 #include "test.h"
 #include "traits.h"
 
