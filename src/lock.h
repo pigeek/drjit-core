@@ -100,6 +100,8 @@ inline void lock_pause() {
         #else
             _mm_pause();
         #endif
+    #elif defined(__wasm__)
+        std::atomic_signal_fence(std::memory_order_seq_cst);
     #elif defined(__aarch64__)
         __asm__ __volatile__("yield");
     #else

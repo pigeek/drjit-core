@@ -661,7 +661,10 @@ void jitc_prefix_pop(JitBackend backend) {
 /// Glob for a shared library and try to load the most recent version
 void *jitc_find_library(const char *fname, const char *glob_pat,
                         const char *env_var) {
-#if !defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    (void) fname; (void) glob_pat; (void) env_var;
+    void *handle = nullptr;
+#elif !defined(_WIN32)
     const char* env_var_val = env_var ? getenv(env_var) : nullptr;
     if (env_var_val != nullptr && strlen(env_var_val) == 0)
         env_var_val = nullptr;

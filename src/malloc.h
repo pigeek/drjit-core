@@ -56,6 +56,10 @@ inline const char *jitc_backend_name(JitBackend b) {
 extern void *jitc_malloc(JitBackend backend, size_t size,
                          bool shared = false) JIT_MALLOC;
 
+/// Size of an array in bytes. Raises instead of wrapping where ``size_t`` has 32
+/// bits. The limit leaves room for GPU masks, which store 4 bytes per lane.
+extern size_t jitc_array_bytes(uint64_t count, uint32_t isize);
+
 /// Release the given pointer
 extern void jitc_free(void *ptr);
 

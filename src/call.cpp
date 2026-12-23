@@ -1340,6 +1340,9 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
 
     InputBucket *input_buckets = (InputBucket *) offsets;
 
+    // The loop below converts the buckets in place, in ascending order
+    static_assert(sizeof(CallBucket) <= sizeof(InputBucket));
+
     std::sort(
         input_buckets,
         input_buckets + unique_count,
@@ -1368,7 +1371,7 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
         bucket_out.index = index2;
         bucket_out.id = bucket.id;
 
-        memcpy(input_buckets + i, &bucket_out, sizeof(CallBucket));
+        memcpy((void *) ((CallBucket *) offsets + i), &bucket_out, sizeof(CallBucket));
 
         jitc_trace("jit_var_call_reduce(): registered variable %u: bucket %u "
                    "(" DRJIT_PTR ") of size %u.", index2, bucket_out.id,

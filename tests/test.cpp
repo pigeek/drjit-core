@@ -233,6 +233,9 @@ int main(int argc, char **argv) {
 #elif defined(_WIN32)
     wchar_t binary_path[1024];
     int rv = GetModuleFileNameW(nullptr, binary_path, sizeof(binary_path) / sizeof(wchar_t));
+#elif defined(__EMSCRIPTEN__)
+    char binary_path[1024] = "/tmp/test"; // In a virtual file system
+    int rv = 0;
 #else
     char binary_path[1024];
     int rv = readlink("/proc/self/exe", binary_path, sizeof(binary_path) - 1);

@@ -955,7 +955,7 @@ uint32_t jitc_var_literal(JitBackend backend, VarType type, const void *value,
         return jitc_var_new(v);
     } else {
         uint32_t isize = type_size[(int) type];
-        void *data = jitc_malloc(backend, size * (size_t) isize);
+        void *data = jitc_malloc(backend, jitc_array_bytes(size, isize));
         jitc_memset_async(backend, data, (uint32_t) size, isize, value);
         return jitc_var_mem_map(backend, type, data, size, 1);
     }
@@ -1538,7 +1538,7 @@ uint32_t jitc_var_eval_force(uint32_t index, Variable &v_, void **ptr_out) {
     Variable v = v_;
     uint32_t isize = type_size[v.type];
 
-    void *ptr = jitc_malloc((JitBackend) v.backend, v.size * (size_t) isize);
+    void *ptr = jitc_malloc((JitBackend) v.backend, jitc_array_bytes(v.size, isize));
 
     if (v.is_literal()) {
         jitc_memset_async((JitBackend) v.backend, ptr, v.size, isize,
@@ -1834,7 +1834,7 @@ uint32_t jitc_var_mem_copy(JitBackend backend, VarType vtype, const void *ptr,
     }
 #endif
 
-    size_t total_size = (size_t) size * (size_t) type_size[(int) vtype];
+    size_t total_size = jitc_array_bytes(size, type_size[(int) vtype]);
     void *target_ptr;
 
     if (from_host) {
@@ -2056,7 +2056,7 @@ uint32_t jitc_var_migrate(uint32_t src_index, JitBackend dst_backend) {
 
     if (v->is_literal() || v->is_undefined()) {
         size_t size = v->size;
-        void *ptr = jitc_malloc(dst_backend, type_size[v->type] * size);
+        void *ptr = jitc_malloc(dst_backend, jitc_array_bytes(size, type_size[v->type]));
         v = jitc_var(src_index);
 
         if (v->is_literal()) {
@@ -2523,7 +2523,7 @@ uint32_t jitc_var_block_reduce(ReduceOp op, uint32_t index, uint32_t block_size,
         else if (is_evaluated)
             symbolic = false;
         else // choose based on size
-            symbolic = size * type_size[(int) vt] >= 1024u * 1024u * 1024u; // 1 GiB
+            symbolic = (uint64_t) size * type_size[(int) vt] >= 1024u * 1024u * 1024u; // 1 GiB
     }
 
     if (symbolic == 1) {
@@ -2544,7 +2544,7 @@ uint32_t jitc_var_block_reduce(ReduceOp op, uint32_t index, uint32_t block_size,
         jitc_log(Debug, "jit_var_block_reduce(r%u, block_size=%u)", index, block_size);
 
         void *out =
-            jitc_malloc(backend, reduced * (size_t) type_size[(int) vt]);
+            jitc_malloc(backend, jitc_array_bytes(reduced, type_size[(int) vt]));
         Ref out_v = steal(jitc_var_mem_map(backend, vt, out, reduced, 1));
         jitc_block_reduce(backend, vt, op, size, block_size, jitc_var(index)->data, out);
 
@@ -2854,7 +2854,7 @@ uint32_t jitc_var_block_prefix_reduce(ReduceOp op,
     const void *data_in = v->data;
 
     void *data_out =
-        jitc_malloc(backend, (size_t) type_size[(int) vt] * size);
+        jitc_malloc(backend, jitc_array_bytes(size, type_size[(int) vt]));
 
     Ref result = steal(jitc_var_mem_map(backend, vt, data_out, size, 1));
 

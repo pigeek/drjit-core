@@ -17,10 +17,16 @@ project(drjit-core
 option(DRJIT_DYNAMIC_LLVM "Resolve LLVM dynamically at run time?" ON)
 option(DRJIT_CORE_ENABLE_TESTS "Build Dr.Jit-Core test suite?" OFF)
 
+if (EMSCRIPTEN)
+  set(DRJIT_CORE_CUDA_DEFAULT OFF)
+else()
+  set(DRJIT_CORE_CUDA_DEFAULT ON)
+endif()
+
 if (NOT APPLE)
-  option(DRJIT_ENABLE_CUDA  "Enable the NVIDIA CUDA backend?" ON)
+  option(DRJIT_ENABLE_CUDA  "Enable the NVIDIA CUDA backend?" ${DRJIT_CORE_CUDA_DEFAULT})
   option(DRJIT_DYNAMIC_CUDA "Resolve CUDA dynamically at run time?" ON)
-  option(DRJIT_ENABLE_OPTIX "Allow the use of OptiX ray tracing calls in kernels?" ON)
+  option(DRJIT_ENABLE_OPTIX "Allow the use of OptiX ray tracing calls in kernels?" ${DRJIT_CORE_CUDA_DEFAULT})
 endif()
 
 if (APPLE)
@@ -169,9 +175,15 @@ if (DRJIT_ENABLE_METAL)
     src/metal_coop_vec.cpp)
 endif()
 
+if (EMSCRIPTEN)
+  # WebAssembly programs are linked statically
+  set(DRJIT_CORE_LIBRARY_TYPE STATIC)
+else()
+  set(DRJIT_CORE_LIBRARY_TYPE SHARED)
+endif()
 
 add_library(
-  drjit-core SHARED
+  drjit-core ${DRJIT_CORE_LIBRARY_TYPE}
   include/drjit-core/jit.h
   include/drjit-core/traits.h
   include/drjit-core/hash.h

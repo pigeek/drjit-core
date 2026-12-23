@@ -52,6 +52,10 @@ void jit_init(uint32_t backends) {
 }
 
 void jit_init_async(uint32_t backends) {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // There are no other threads
+    jit_init(backends);
+#else
     /// Probably overkill for a simple wait flag..
     struct Sync {
         bool flag = false;
@@ -74,6 +78,7 @@ void jit_init_async(uint32_t backends) {
 
     while (!sync->flag)
         sync->cv.wait(guard);
+#endif
 }
 
 int jit_has_backend(JitBackend backend) {

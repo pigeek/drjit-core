@@ -366,7 +366,7 @@ bool jitc_is_pow2(uint64_t value) {
 
 static int jitc_clz(uint64_t value) {
 #if !defined(_MSC_VER)
-    return __builtin_clzl(value);
+    return __builtin_clzll(value);
 #else
     int lz = 64;
     while (value) {
@@ -3061,6 +3061,10 @@ uint32_t jitc_var_scatter(uint32_t target_, uint32_t value, uint32_t index_,
         // Counterpart to the expansion: narrow back to a regular array. Fires
         // for the LLVM 'Expand' reduce mode (the only backend setting
         // 'needs_reduce').
+#if UINTPTR_MAX < UINT64_MAX
+        // The payload below does not fit, and there is no LLVM backend either
+        jitc_raise("jit_var_scatter(): the Expand mode requires a 64-bit platform.");
+#else
         WeakRef wr(target, jitc_var(target)->counter);
         uintptr_t wr_i = memcpy_cast<uintptr_t>(wr);
 
@@ -3077,6 +3081,7 @@ uint32_t jitc_var_scatter(uint32_t target_, uint32_t value, uint32_t index_,
             },
             (void*) wr_i, true
         );
+#endif
     }
 
 #if defined(DRJIT_ENABLE_METAL)

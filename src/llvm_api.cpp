@@ -58,6 +58,10 @@ int jitc_llvm_version_major = -1;
 int jitc_llvm_version_minor = -1;
 int jitc_llvm_version_patch = -1;
 
+#if defined(__EMSCRIPTEN__)
+bool jitc_llvm_api_init() { return false; }
+void jitc_llvm_api_shutdown() {}
+#else
 bool jitc_llvm_api_init() {
     if (!jitc_llvm_handle) {
 #if defined(_WIN32)
@@ -322,6 +326,8 @@ void jitc_llvm_api_shutdown() {
     jitc_llvm_version_minor = -1;
     jitc_llvm_version_patch = -1;
 }
+
+#endif
 
 bool jitc_llvm_api_has_core() { return jitc_llvm_has_core; }
 bool jitc_llvm_api_has_mcjit() { return jitc_llvm_has_mcjit; }

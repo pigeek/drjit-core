@@ -470,14 +470,14 @@ void jitc_assemble(ThreadState *ts, ScheduledGroup group) {
             n_params_out++;
             v->param_type = ParamType::Output;
 
-            size_t isize = (size_t) type_size[v->type],
-                   dsize = (size_t) group.size;
+            uint32_t isize = type_size[v->type];
+            uint64_t count = group.size;
 
             if (jitc_is_llvm(backend))
-                dsize = (dsize + width - 1) / width * width;
+                count = (count + width - 1) / width * width;
             if (v->is_array())
-                dsize *= v->array_length;
-            dsize *= isize;
+                count *= v->array_length;
+            size_t dsize = jitc_array_bytes(count, isize);
 
             // Padding to support out-of-bounds accesses in LLVM gather operations
             if (jitc_is_llvm(backend) && isize == 1)

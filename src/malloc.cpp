@@ -39,7 +39,7 @@ size_t round_pow2(size_t x) {
     x -= 1;
     x |= x >> 1;   x |= x >> 2;
     x |= x >> 4;   x |= x >> 8;
-    x |= x >> 16;  x |= x >> 32;
+    x |= x >> 16;  x |= (x >> 16) >> 16; // Defined for 32 bit types
     return x + 1;
 }
 
@@ -53,7 +53,11 @@ uint32_t round_pow2(uint32_t x) {
 
 
 static void *aligned_malloc(size_t size) {
-#if !defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    // Anonymous mappings come from the same heap and are cleared on creation
+    void *ptr = nullptr;
+    return posix_memalign(&ptr, 64, size) == 0 ? ptr : nullptr;
+#elif !defined(_WIN32)
     // Use posix_memalign for small allocations and mmap() for big ones
     if (size < DRJIT_HUGEPAGE_SIZE) {
         void *ptr = nullptr;
@@ -88,7 +92,10 @@ static void *aligned_malloc(size_t size) {
 }
 
 static void aligned_free(void *ptr, size_t size) {
-#if !defined(_WIN32)
+#if defined(__EMSCRIPTEN__)
+    (void) size;
+    free(ptr);
+#elif !defined(_WIN32)
     if (size < DRJIT_HUGEPAGE_SIZE)
         free(ptr);
     else
@@ -97,6 +104,13 @@ static void aligned_free(void *ptr, size_t size) {
     (void) size;
     _aligned_free(ptr);
 #endif
+}
+
+size_t jitc_array_bytes(uint64_t count, uint32_t isize) {
+    if (count > SIZE_MAX / std::max(isize, 4u))
+        jitc_raise("jit_malloc(): cannot address an array with %llu entries of "
+                   "%u bytes.", (unsigned long long) count, isize);
+    return (size_t) count * isize;
 }
 
 void* jitc_malloc(JitBackend backend, size_t size, bool shared) {
@@ -121,6 +135,8 @@ void* jitc_malloc(JitBackend backend, size_t size, bool shared) {
     /* Round 'size' to the next larger power of two. This is somewhat
        wasteful, but reduces the number of different sizes that an allocation
        can have to a manageable amount that facilitates re-use. */
+    if (size > SIZE_MAX / 2 + 1)
+        jitc_raise("jit_malloc(): cannot address an allocation of %zu bytes.", size);
     size = round_pow2(size);
 
     ThreadState *ts = nullptr;

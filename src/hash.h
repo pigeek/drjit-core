@@ -51,12 +51,13 @@ struct XXH128Cmp {
 
 inline void hash_combine(size_t& seed, size_t value) {
     /// From CityHash (https://github.com/google/cityhash)
-    const size_t mult = 0x9ddfea08eb382d69ull;
-    size_t a = (value ^ seed) * mult;
+    const uint64_t mult = 0x9ddfea08eb382d69ull;
+    uint64_t a = ((uint64_t) value ^ seed) * mult;
     a ^= (a >> 47);
-    size_t b = (seed ^ a) * mult;
+    uint64_t b = (seed ^ a) * mult;
     b ^= (b >> 47);
-    seed = b * mult;
+    b *= mult;
+    seed = sizeof(size_t) == 8 ? (size_t) b : (size_t) (b >> 32);
 }
 
 inline size_t hash(const void *ptr, size_t size, size_t seed) {
