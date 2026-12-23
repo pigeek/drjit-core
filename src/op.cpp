@@ -2555,20 +2555,6 @@ uint32_t jitc_var_scatter_exch(uint32_t *target_p, uint32_t value,
             "jit_var_scatter_xchg(): input arrays are symbolic, but the "
             "operation was issued outside of a symbolic recording session.");
 
-    if (target_v->is_literal() && value_v->is_literal() &&
-        target_v->literal == value_v->literal) {
-        print_log("skipped, target/source are value variables with the "
-                  "same value");
-        target.release();
-        return *target_p;
-    }
-
-    if (mask_v->is_literal() && mask_v->literal == 0) {
-        print_log("skipped, always masked");
-        target.release();
-        return *target_p;
-    }
-
     // Copy-on-Write logic. See the same line in jitc_var_scatter() for details
     Ref operand = jitc_webgpu_separate(target, target_v, { value, index });
     if (operand || (target_v->ref_count != 2 && target_v->ref_count_stashed != 1)) {
@@ -2666,20 +2652,6 @@ void jitc_var_scatter_cas(uint32_t *target_p, uint32_t compare, uint32_t value,
         jitc_raise(
             "jit_var_scatter_cas(): input arrays are symbolic, but the "
             "operation was issued outside of a symbolic recording session.");
-
-    if (target_v->is_literal() && value_v->is_literal() &&
-        target_v->literal == value_v->literal) {
-        print_log("skipped, target/source are value variables with the "
-                  "same value");
-        target.release();
-        return;
-    }
-
-    if (mask_v->is_literal() && mask_v->literal == 0) {
-        print_log("skipped, always masked");
-        target.release();
-        return;
-    }
 
     // Copy-on-Write logic. See the same line in jitc_var_scatter() for details
     Ref operand = jitc_webgpu_separate(target, target_v, { compare, value, index });
