@@ -45,10 +45,18 @@ bool jitc_coop_vec_supported(JitBackend backend) {
         return (jitc_cuda_version_major == 12 &&
                 jitc_cuda_version_minor >= 8) ||
                jitc_cuda_version_major > 12;
-#else
-    (void) backend;
 #endif
-    return true;
+    return !jitc_is_webgpu(backend);
+}
+
+static void jitc_coop_vec_check(const char *name, JitBackend backend) {
+    if (jitc_coop_vec_supported(backend))
+        return;
+    if (jitc_is_webgpu(backend))
+        jitc_raise("%s(): the WebGPU backend does not support cooperative vectors.", name);
+    jitc_raise("%s(): The use of cooperative vectors on the CUDA/OptiX backend "
+               "requires CUDA 12.8 or newer (which corresponds to driver "
+               "version R570+).", name);
 }
 
 uint32_t jitc_coop_vec_pack(uint32_t n, const uint32_t *in) {
@@ -63,10 +71,7 @@ uint32_t jitc_coop_vec_pack(uint32_t n, const uint32_t *in) {
     }
 
     const Variable *arg_v = jitc_var(in[0]);
-    if (!jitc_coop_vec_supported((JitBackend) arg_v->backend))
-        jitc_raise("jit_coop_vec_pack(): The use of cooperative vectors on "
-                   "the CUDA/OptiX backend requires CUDA 12.8 or newer "
-                   "(which corresponds to driver version R570+).");
+    jitc_coop_vec_check("jit_coop_vec_pack", (JitBackend) arg_v->backend);
 
     Variable v;
     v.kind = (uint32_t) VarKind::CoopVecPack;
@@ -147,6 +152,7 @@ uint32_t jitc_coop_vec_literal(JitBackend backend,
                                uint32_t length) {
     if (unlikely(size == 0))
         return 0;
+    jitc_coop_vec_check("jit_coop_vec_literal", backend);
 
     Variable v;
     memcpy(&v.literal, value, type_size[(uint32_t) type]);
@@ -169,6 +175,7 @@ uint32_t jitc_coop_vec_load(uint32_t buffer, uint32_t offset, uint32_t length) {
         vt = (VarType) buffer_v->type;
         backend = (JitBackend) buffer_v->backend;
     }
+    jitc_coop_vec_check("jit_coop_vec_load", backend);
 
     void *p = nullptr;
     Ref tmp = steal(jitc_var_data(buffer, false, &p));

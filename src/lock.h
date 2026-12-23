@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <stdexcept>
 
 #if defined(_MSC_VER)
 #  include <intrin.h>
@@ -232,10 +233,28 @@ inline void lock_release(Lock &lock) {
 
 extern void jitc_sanitation_checkpoint();
 
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+/*
+ * Single-threaded programs in a browser are suspended while they wait for the
+ * GPU, and JavaScript can call them again in the meantime. The locks below do
+ * not prevent this, since they are recursive and everything happens on the same
+ * thread. Raise an exception instead of accessing an inconsistent state.
+ */
+#  define DRJIT_SUSPENDABLE 1
+inline bool jitc_suspended = false;
+#endif
+
 /// RAII helper for scoped lock acquisition
 class lock_guard {
 public:
-    lock_guard(Lock &lock) : m_lock(lock) { lock_acquire(m_lock); }
+    lock_guard(Lock &lock) : m_lock(lock) {
+        #if defined(DRJIT_SUSPENDABLE)
+            if (jitc_suspended)
+                throw std::runtime_error("Dr.Jit is waiting for the GPU and cannot be used "
+                                         "until the ongoing call returns.");
+        #endif
+        lock_acquire(m_lock);
+    }
     ~lock_guard() { lock_release(m_lock); }
 
     lock_guard(const lock_guard &) = delete;

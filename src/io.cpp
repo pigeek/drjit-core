@@ -10,6 +10,9 @@
 #include "io.h"
 #include "log.h"
 #include "internal.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 #include "profile.h"
 #include "cuda.h"
 #include "optix.h"
@@ -645,6 +648,12 @@ void jitc_kernel_free(int device_id, const Kernel &kernel) {
     delete[] kernel.param_info;
     free(kernel.src);
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (device_id == WebGPUDeviceID) {
+        jitc_webgpu_free(kernel);
+        return;
+    }
+#endif
     if (device_id == -1) {
         if (kernel.llvm.n_reloc)
             free(kernel.llvm.reloc);

@@ -33,6 +33,8 @@ if (APPLE)
   option(DRJIT_ENABLE_METAL "Enable the Apple Metal backend?" ON)
 endif()
 
+option(DRJIT_ENABLE_WEBGPU "Enable the WebGPU backend? Requires Dawn, or Emscripten with Emdawnwebgpu." OFF)
+
 if (NOT MSVC)
   option(DRJIT_SANITIZE_UBSAN   "Enable the address sanitizer (GCC, Clang)" OFF)
   option(DRJIT_SANITIZE_ASAN    "Enable the undefined behavior sanitizer (GCC, Clang)" OFF)
@@ -83,6 +85,10 @@ if (DRJIT_ENABLE_METAL)
   message(STATUS "Dr.Jit-Core: Metal GPU backend enabled.")
 else()
   message(STATUS "Dr.Jit-Core: Metal GPU backend disabled.")
+endif()
+
+if (DRJIT_ENABLE_WEBGPU)
+  message(STATUS "Dr.Jit-Core: WebGPU backend enabled.")
 endif()
 
 # ----------------------------------------------------------
@@ -175,6 +181,23 @@ if (DRJIT_ENABLE_METAL)
     src/metal_coop_vec.cpp)
 endif()
 
+if (DRJIT_ENABLE_WEBGPU)
+  set(DRJIT_WEBGPU_FILES
+    src/webgpu.h
+    src/webgpu_core.h
+    src/webgpu_core.cpp
+    src/webgpu_mem.cpp
+    src/webgpu_eval.h
+    src/webgpu_eval.cpp
+    src/webgpu_scatter.cpp
+    src/webgpu_array.cpp
+    src/webgpu_int64.cpp
+    src/webgpu_ts.h
+    src/webgpu_ts.cpp
+    src/webgpu_kernels.h
+    src/webgpu_wgsl.h)
+endif()
+
 if (EMSCRIPTEN)
   # WebAssembly programs are linked statically
   set(DRJIT_CORE_LIBRARY_TYPE STATIC)
@@ -215,6 +238,9 @@ add_library(
 
   # Metal backend, if enabled
   ${DRJIT_METAL_FILES}
+
+  # WebGPU backend, if enabled
+  ${DRJIT_WEBGPU_FILES}
 
   # LLVM backend
   src/llvm_api.h
@@ -378,7 +404,22 @@ if (DRJIT_ENABLE_METAL)
     PROPERTIES COMPILE_FLAGS "-fobjc-arc")
 endif()
 
-if (UNIX)
+if (DRJIT_ENABLE_WEBGPU)
+  target_compile_definitions(drjit-core PRIVATE -DDRJIT_ENABLE_WEBGPU=1)
+  if (EMSCRIPTEN)
+    set(DRJIT_EMDAWNWEBGPU_PORT "emdawnwebgpu" CACHE STRING
+        "Emscripten port of WebGPU: a built-in one, or the path of emdawnwebgpu.port.py from a Dawn release")
+    target_compile_options(drjit-core PRIVATE "--use-port=${DRJIT_EMDAWNWEBGPU_PORT}")
+    # Waiting for the GPU suspends the program, which returns to the event loop
+    target_link_options(drjit-core INTERFACE "--use-port=${DRJIT_EMDAWNWEBGPU_PORT}" "-sJSPI=1")
+  else()
+    find_package(Threads REQUIRED)
+    find_package(Dawn CONFIG REQUIRED)
+    target_link_libraries(drjit-core PRIVATE dawn::webgpu_dawn)
+  endif()
+endif()
+
+if (UNIX AND NOT EMSCRIPTEN)
   target_link_libraries(drjit-core PRIVATE dl pthread)
 endif()
 

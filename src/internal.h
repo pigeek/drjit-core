@@ -282,10 +282,10 @@ struct alignas(64) Variable {
     uint32_t kind : 7;
 
     /// Backend associated with this variable
-    uint32_t backend : 2;
+    uint32_t backend : 3;
 
     /// Variable type (Bool/Int/Float/....)
-    uint32_t type : 5;
+    uint32_t type : 4;
 
     /// Is this a pointer variable that tracks a pending write? It holds a side
     /// effect reference that keeps the target marked dirty until it expires.
@@ -379,6 +379,8 @@ struct alignas(64) Variable {
     void set_resource_kind(ResourceKind rk) { reduce_op_or_resource_kind = (uint32_t) rk; }
 };
 
+static_assert((uint32_t) JitBackend::Count <= 8);
+static_assert((uint32_t) VarType::Count <= 16);
 static_assert(sizeof(Variable) == 64);
 
 /// This record represents additional information that can *optionally* be
@@ -431,7 +433,7 @@ struct VariableKey {
         memcpy((void *) this, (const void *) &v.scope, 32);
         uint32_t array_length =
             (v.is_array() || v.coop_vec) ? (uint32_t) v.array_length : 0u;
-        // The bitfields kind:7|backend:2|type:5|write_ptr:1|written:1 occupy
+        // The bitfields kind:7|backend:3|type:4|write_ptr:1|written:1 occupy
         // bits 0..15 of the 32-bit word immediately after 'scratch' (LSB-first
         // packing), which is exactly the layout 'packed' wants. Reading the raw
         // word and masking avoids extracting and re-assembling each field
@@ -1221,6 +1223,9 @@ struct ThreadLocal {
 #if defined(DRJIT_ENABLE_METAL)
     ThreadState *ts_metal = nullptr;
 #endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+    ThreadState *ts_webgpu = nullptr;
+#endif
 
     // Compilation flags
     uint32_t flags = (uint32_t) JitFlag::Default;
@@ -1243,6 +1248,9 @@ struct ThreadLocal {
 #if defined(DRJIT_ENABLE_METAL)
 #  define thread_state_metal (tls.ts_metal)
 #endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  define thread_state_webgpu (tls.ts_webgpu)
+#endif
 #define jitc_flags_v      (tls.flags)
 #define default_backend   (tls.def_backend)
 
@@ -1264,6 +1272,12 @@ inline ThreadState *thread_state(JitBackend backend) {
 #if defined(DRJIT_ENABLE_METAL)
         case JitBackend::Metal:
             result = thread_state_metal;
+            break;
+#endif
+
+#if defined(DRJIT_ENABLE_WEBGPU)
+        case JitBackend::WebGPU:
+            result = thread_state_webgpu;
             break;
 #endif
 
@@ -1336,11 +1350,21 @@ template <typename T> inline bool jitc_is_metal(T b) {
 #endif
 }
 
+template <typename T> inline bool jitc_is_webgpu(T b) {
+#if defined(DRJIT_ENABLE_WEBGPU)
+    return (JitBackend) b == JitBackend::WebGPU;
+#else
+    (void) b; return false;
+#endif
+}
+
 template <typename T> inline bool jitc_is_llvm(T b) {
     return (JitBackend) b == JitBackend::LLVM;
 }
 
-/// Returns true if the given backend uses GPU device memory (CUDA or Metal)
+/// Returns true if the given backend uses GPU device memory (CUDA or Metal).
+/// WebGPU buffers have no address, hence that backend also keeps arrays in host
+/// memory and manages device buffers itself.
 template <typename T> inline bool jitc_is_gpu(T b) {
     return jitc_is_cuda(b) || jitc_is_metal(b);
 }

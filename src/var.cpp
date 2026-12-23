@@ -9,6 +9,9 @@
 
 #include "var.h"
 #include "internal.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 #include "log.h"
 #include "var.h"
 #include "eval.h"
@@ -87,6 +90,12 @@ const NameTable<(size_t) VarType::Count> type_name_metal({
 const NameTable<(size_t) VarType::Count> type_name_metal_bin({
     "???",   "uchar", "???",   "uchar", "uchar", "ushort", "ushort", "uint",
     "uint",  "ulong", "ulong", "ulong", "???",   "ushort", "uint",   "uint"
+});
+
+/// WebGPU Shading Language type names. Pairs of words emulate 64 bit integers.
+const NameTable<(size_t) VarType::Count> type_name_webgpu({
+    "???", "bool",  "???",   "???", "???", "???", "???", "i32",
+    "u32", "vec2u", "vec2u", "???", "???", "???", "f32", "???"
 });
 
 /// Double size integer arrays for mul_hi()
@@ -747,6 +756,11 @@ uint32_t jitc_var_new(Variable &v, bool disable_lvn) {
     }
 #endif
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(v.backend))
+        jitc_webgpu_check(v);
+#endif
+
     ThreadState *ts;
     switch ((JitBackend) v.backend) {
 #if defined(DRJIT_ENABLE_CUDA)
@@ -754,6 +768,9 @@ uint32_t jitc_var_new(Variable &v, bool disable_lvn) {
 #endif
 #if defined(DRJIT_ENABLE_METAL)
         case JitBackend::Metal: ts = tl.ts_metal; break;
+#endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+        case JitBackend::WebGPU: ts = tl.ts_webgpu; break;
 #endif
         case JitBackend::LLVM:  ts = tl.ts_llvm;  break;
         default:                ts = nullptr;      break;
@@ -1079,7 +1096,8 @@ uint32_t jitc_var_call_input(uint32_t index) {
         v2.literal = v->literal;
         /* Temporarily stash the size here (subsequently read in call.cpp).
            Value numbering *must* be disabled for this to work reliably. */
-        v2.scratch = v->size;
+        if (!jitc_is_webgpu(v->backend)) // Inlined callables don't need it
+            v2.scratch = v->size;
         return jitc_var_new(v2, /* disable_lvn = */ true);
     } else {
         v2.kind = (uint32_t) VarKind::CallInput;
@@ -1573,7 +1591,8 @@ uint32_t jitc_var_eval_force(uint32_t index, Variable &v_, void **ptr_out) {
     return result;
 }
 
-uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out) {
+uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out, bool expose) {
+    (void) expose; // Only relevant for WebGPU
     if (index == 0) {
         *ptr_out = nullptr;
         return 0;
@@ -1581,7 +1600,14 @@ uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out) {
 
     Variable *v = jitc_var(index);
     if (v->is_literal() || v->is_undefined()) {
-        return jitc_var_eval_force(index, *v, ptr_out);
+        Ref result = steal(jitc_var_eval_force(index, *v, ptr_out));
+#if defined(DRJIT_ENABLE_WEBGPU)
+        v = jitc_var(result);
+        if (!expose && jitc_is_webgpu(v->backend))
+            jitc_webgpu_attach(v->data, v->size, (VarType) v->type,
+                               !jitc_var(index)->is_undefined());
+#endif
+        return result.release();
     } else if (v->is_evaluated()) {
         if (v->is_dirty() && eval_dirty) {
             jitc_eval(thread_state(v->backend));
@@ -1599,6 +1625,10 @@ uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out) {
         jitc_fail("jitc_var_data(): unhandled variable r%u!", index);
     }
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (expose && jitc_is_webgpu(v->backend))
+        jitc_webgpu_expose(v->data);
+#endif
     *ptr_out = v->data;
     jitc_var_inc_ref(index, v);
 
@@ -1753,7 +1783,7 @@ void jitc_var_read(uint32_t index, size_t offset, void *dst) {
 /// Reverse of jitc_var_read(). Copy 'dst' to a single element of a variable
 uint32_t jitc_var_write(uint32_t index_, size_t offset, const void *src) {
     void *ptr = nullptr;
-    Ref index = steal(jitc_var_data(index_, true, &ptr));
+    Ref index = steal(jitc_var_data(index_, true, &ptr, /*expose=*/false));
     Variable *v = jitc_var(index);
 
     // Check if it is safe to write directly
@@ -1837,6 +1867,17 @@ uint32_t jitc_var_mem_copy(JitBackend backend, VarType vtype, const void *ptr,
     size_t total_size = jitc_array_bytes(size, type_size[(int) vtype]);
     void *target_ptr;
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend)) {
+        target_ptr = jitc_malloc(backend, total_size);
+        try {
+            jitc_webgpu_copy(target_ptr, ptr, size, vtype, from_host);
+        } catch (...) {
+            jitc_free(target_ptr);
+            throw;
+        }
+    } else
+#endif
     if (from_host) {
         if (jitc_is_gpu(backend)) {
             // Stage through a pinned/Shared host buffer, releasing the lock
@@ -2323,6 +2364,10 @@ uint32_t jitc_var_any_async(JitBackend backend, uint32_t index) {
         return jitc_var_bool(backend, true);
 
     uint8_t *mem = (uint8_t *) jitc_malloc(backend, 4);
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_attach(mem, 1, VarType::Bool, /*initialized=*/false);
+#endif
 
     jitc_var_eval(index);
     v = jitc_var(index);
@@ -2364,6 +2409,10 @@ uint32_t jitc_var_all_async(JitBackend backend, uint32_t index) {
         return jitc_var_bool(backend, (bool) v->literal);
 
     uint8_t *mem = (uint8_t *) jitc_malloc(backend, 4);
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_attach(mem, 1, VarType::Bool, /*initialized=*/false);
+#endif
 
     jitc_var_eval(index);
     v = jitc_var(index);
@@ -2393,6 +2442,11 @@ uint32_t jitc_var_compress(uint32_t index) {
 
         const uint32_t size_in = v->size;
         const uint8_t *ptr = (const uint8_t *) v->data;
+
+#if defined(DRJIT_ENABLE_WEBGPU)
+        if (jitc_is_webgpu(backend))
+            return jitc_webgpu_var_compress(ptr, size_in);
+#endif
 
         uint32_t *indices_out = (uint32_t *) jitc_malloc(
             backend, size_in * sizeof(uint32_t));
@@ -2546,6 +2600,10 @@ uint32_t jitc_var_block_reduce(ReduceOp op, uint32_t index, uint32_t block_size,
         void *out =
             jitc_malloc(backend, jitc_array_bytes(reduced, type_size[(int) vt]));
         Ref out_v = steal(jitc_var_mem_map(backend, vt, out, reduced, 1));
+#if defined(DRJIT_ENABLE_WEBGPU)
+        if (jitc_is_webgpu(backend))
+            jitc_webgpu_attach(out, reduced, vt, /*initialized=*/false);
+#endif
         jitc_block_reduce(backend, vt, op, size, block_size, jitc_var(index)->data, out);
 
         return out_v.release();
@@ -2692,6 +2750,9 @@ uint32_t jitc_var_reduce(JitBackend backend, VarType vt, ReduceOp op,
     jitc_log(Debug, "jit_var_reduce(r%u, op=%s)", index,
              red_name[(int) op]);
 
+    if (jitc_is_webgpu(backend)) // The code below uses the address of the output
+        return jitc_var_block_reduce(op, index, v->size, 0);
+
     if (jitc_var_eval(index))
         v = jitc_var(index);
 
@@ -2723,7 +2784,7 @@ uint32_t jitc_var_reduce_dot(uint32_t index_1, uint32_t index_2) {
     if (v1->type != v2->type)
         jitc_raise("jitc_var_reduce_dot(): incompatible types!");
 
-    if (jitc_is_float(v1) && v1->size == v2->size &&
+    if (!jitc_is_webgpu(backend) && jitc_is_float(v1) && v1->size == v2->size &&
         (v1->is_evaluated() || v2->is_evaluated())) {
         uint32_t size = v1->size;
 
@@ -2846,18 +2907,18 @@ uint32_t jitc_var_block_prefix_reduce(ReduceOp op,
         }
     }
 
-    if (!v->is_evaluated() || v->is_dirty()) {
-        jitc_var_eval(index);
-        v = jitc_var(index);
-    }
-
-    const void *data_in = v->data;
+    void *data_in = nullptr;
+    Ref input = steal(jitc_var_data(index, /*eval_dirty=*/true, &data_in, /*expose=*/false));
 
     void *data_out =
         jitc_malloc(backend, jitc_array_bytes(size, type_size[(int) vt]));
 
     Ref result = steal(jitc_var_mem_map(backend, vt, data_out, size, 1));
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_attach(data_out, size, vt, /*initialized=*/false);
+#endif
     jitc_block_prefix_reduce(backend, vt, op, size, block_size,
                              exclusive, reverse, data_in, data_out);
 

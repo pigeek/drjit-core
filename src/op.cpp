@@ -134,8 +134,8 @@ auto jitc_var_check_impl(const char *name, std::index_sequence<Is...>, Args... a
 
         if constexpr (bool(Flags & IsGPU)) {
             JitBackend b = (JitBackend) vi->backend;
-            if (unlikely(!jitc_is_gpu(b))) {
-                err = "operation is only supported on GPU backends (CUDA/Metal)";
+            if (unlikely(!jitc_is_gpu(b) && !jitc_is_webgpu(b))) {
+                err = "operation is only supported on GPU backends (CUDA/Metal/WebGPU)";
                 goto fail;
             }
         }
@@ -2216,13 +2216,16 @@ uint32_t jitc_var_gather(uint32_t src_, uint32_t index, uint32_t mask) {
             jitc_raise("jit_var_gather(): out-of-bounds read from position %zu "
                        "in an array of size %u.", pos, src_info.size);
 
-        void *p = (uint8_t *) jitc_var(src)->data + size * pos,
-             *p_out = jitc_malloc((JitBackend) src_info.backend, size);
+        // This would transfer the entire array when using WebGPU
+        if (!jitc_is_webgpu(src_info.backend)) {
+            void *p = (uint8_t *) jitc_var(src)->data + size * pos,
+                 *p_out = jitc_malloc((JitBackend) src_info.backend, size);
 
-        jitc_memcpy_async(src_info.backend, p_out, p, size);
+            jitc_memcpy_async(src_info.backend, p_out, p, size);
 
-        result = jitc_var_mem_map(src_info.backend, src_info.type, p_out, 1, 1);
-        msg = " [elided, memcpy]";
+            result = jitc_var_mem_map(src_info.backend, src_info.type, p_out, 1, 1);
+            msg = " [elided, memcpy]";
+        }
     }
 
     // If 'result' is not set, none of the special cases above were triggered,
@@ -2290,6 +2293,7 @@ void jitc_var_gather_packet(size_t n, uint32_t src_, uint32_t index, uint32_t ma
     /// Revert to separate gathers in special various cases
     if (src_v->symbolic || // This will likely fail, let jitc_var_gather() generate an error
         !(flags & (uint32_t) JitFlag::PacketOps) ||         // Packet gathers are disabled
+        jitc_is_webgpu(var_info.backend) ||                 // .. or unavailable
         n % 2 != 0 ||                                       // Odd packet size
         (mask_v->is_literal() && mask_v->literal == 0) ||   // Masked load
         src_v->size == 1 ||                                 // Scalar load
@@ -2383,6 +2387,32 @@ static const char *reduce_op_symbol[(int) ReduceOp::Count] = {
     "=", "+=", "*=", "= min", "= max", "&=", "|="
 };
 
+/**
+ * WebGPU kernels cannot bind an array more than once if they write to it, i.e.,
+ * they can neither read it at the same time, nor write through several pointers.
+ *
+ * This function evaluates pending writes to the target of an atomic operation,
+ * which use another pointer. If the target is also among the operands, it
+ * returns a reference to it, and the operation must work on a copy.
+ */
+static Ref jitc_webgpu_separate(const Ref &target, Variable *&target_v,
+                                std::initializer_list<uint32_t> operands) {
+    if (!jitc_is_webgpu(target_v->backend))
+        return Ref();
+
+    if (target_v->is_dirty()) {
+        jitc_var_eval(target, /*raise_dirty_error=*/!jit_flag(JitFlag::SymbolicScope));
+        target_v = jitc_var(target);
+    }
+
+    for (uint32_t index : operands) {
+        if (index == target)
+            return borrow(target);
+    }
+
+    return Ref();
+}
+
 uint32_t jitc_var_scatter_inc(uint32_t *target_p, uint32_t index, uint32_t mask) {
     if (!index && !mask)
         return 0;
@@ -2421,11 +2451,12 @@ uint32_t jitc_var_scatter_inc(uint32_t *target_p, uint32_t index, uint32_t mask)
     var_info.symbolic |= (flags & (uint32_t) JitFlag::SymbolicScope) != 0;
 
     // Copy-on-Write logic. See the same line in jitc_var_scatter() for details
-    if (target_v->ref_count != 2 && target_v->ref_count_stashed != 1)
+    Ref operand = jitc_webgpu_separate(target, target_v, { index });
+    if (operand || (target_v->ref_count != 2 && target_v->ref_count_stashed != 1))
         target = steal(jitc_var_copy(target));
 
     void *target_addr = nullptr;
-    target = steal(jitc_var_data(target, false, &target_addr));
+    target = steal(jitc_var_data(target, false, &target_addr, /*expose=*/false));
 
     if (target != *target_p) {
         jitc_var_inc_ref(target);
@@ -2539,14 +2570,15 @@ uint32_t jitc_var_scatter_exch(uint32_t *target_p, uint32_t value,
     }
 
     // Copy-on-Write logic. See the same line in jitc_var_scatter() for details
-    if (target_v->ref_count != 2 && target_v->ref_count_stashed != 1) {
+    Ref operand = jitc_webgpu_separate(target, target_v, { value, index });
+    if (operand || (target_v->ref_count != 2 && target_v->ref_count_stashed != 1)) {
         target = steal(jitc_var_copy(target));
         target_v = jitc_var(target);
     }
 
     // Get a pointer to the array data (see jit_var_scatter_inc())
     void *target_addr = nullptr;
-    target = steal(jitc_var_data(target, false, &target_addr));
+    target = steal(jitc_var_data(target, false, &target_addr, /*expose=*/false));
     Ref ptr = steal(jitc_var_pointer(var_info.backend, target_addr, target, 0,
                                      /* written = */ true));
 
@@ -2650,14 +2682,15 @@ void jitc_var_scatter_cas(uint32_t *target_p, uint32_t compare, uint32_t value,
     }
 
     // Copy-on-Write logic. See the same line in jitc_var_scatter() for details
-    if (target_v->ref_count != 2 && target_v->ref_count_stashed != 1) {
+    Ref operand = jitc_webgpu_separate(target, target_v, { compare, value, index });
+    if (operand || (target_v->ref_count != 2 && target_v->ref_count_stashed != 1)) {
         target = steal(jitc_var_copy(target));
         target_v = jitc_var(target);
     }
 
     // Get a pointer to the array data (see jit_var_scatter_inc())
     void *target_addr = nullptr;
-    target = steal(jitc_var_data(target, false, &target_addr));
+    target = steal(jitc_var_data(target, false, &target_addr, /*expose=*/false));
     Ref ptr = steal(jitc_var_pointer(var_info.backend, target_addr, target, 0,
                                      /* written = */ true));
 
@@ -2750,6 +2783,10 @@ bool jitc_can_scatter_reduce(JitBackend backend, VarType vt, ReduceOp op) {
     // No multiplication reduction atomics
     if (op == ReduceOp::Mul)
         return false;
+
+    // WGSL only provides 32 bit atomics
+    if (jitc_is_webgpu(backend))
+        return vt == VarType::Float32 || vt == VarType::Int32 || vt == VarType::UInt32;
 
     size_t compute_capability = 0;
     bool is_llvm = false, is_cuda = false, is_metal = false;
@@ -2992,15 +3029,18 @@ uint32_t jitc_var_scatter(uint32_t target_, uint32_t value, uint32_t index_,
     target_v = jitc_var(target);
 
     // Flush any potential conflicting writes by evaluating the target before the scatter
-    if (target_v->is_dirty() && op == ReduceOp::Identity
-                             && mode != ReduceMode::Permute
-                             && mode != ReduceMode::NoConflicts) {
+    bool conflict = op == ReduceOp::Identity
+                        ? mode != ReduceMode::Permute && mode != ReduceMode::NoConflicts
+                        : jitc_is_webgpu(backend); // See jitc_webgpu_separate()
+    if (target_v->is_dirty() && conflict) {
         bool raise_dirty_error = !jit_flag(JitFlag::SymbolicScope);
         jitc_var_eval(target, raise_dirty_error);
         target_v = jitc_var(target);
     }
 
-    if (target_v->ref_count > 2 && target_v->ref_count_stashed != 1)
+    bool is_operand = jitc_is_webgpu(backend) &&
+                      (target_ == value || target_ == index_ || target_ == mask);
+    if (is_operand || (target_v->ref_count > 2 && target_v->ref_count_stashed != 1))
         target = steal(jitc_var_copy(target));
 
     // The backends may employ various strategies to reduce the number of
@@ -3013,7 +3053,7 @@ uint32_t jitc_var_scatter(uint32_t target_, uint32_t value, uint32_t index_,
 
     // Get a pointer to the array data. This evaluates the array if needed
     void *target_addr = nullptr;
-    target = steal(jitc_var_data(target, false, &target_addr));
+    target = steal(jitc_var_data(target, false, &target_addr, /*expose=*/false));
 
 #if defined(DRJIT_ENABLE_METAL)
     // Metal lacks FP16 atomics. When such an operation is detected, temporarily
@@ -3213,7 +3253,7 @@ uint32_t jitc_var_scatter_packet(size_t n, uint32_t target_,
 
     bool use_packet_op = false;
 
-    if (flags & (uint32_t) JitFlag::PacketOps) {
+    if ((flags & (uint32_t) JitFlag::PacketOps) && !jitc_is_webgpu(backend)) {
         if (op == ReduceOp::Identity) {
             // Plain packet scatter is supported on all backends (Metal stores
             // are emitted in metal_packet.cpp; reductions remain scalar there).

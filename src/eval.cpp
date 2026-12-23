@@ -8,6 +8,9 @@
 */
 
 #include "internal.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 #include "llvm.h"
 #include "log.h"
 #include "var.h"
@@ -207,6 +210,9 @@ static void jitc_var_traverse(uint32_t size, uint32_t index, uint32_t depth = 0)
             break;
 
         case VarKind::CallInput: {
+                // Inlined callables are part of the kernel
+                if (jitc_is_webgpu(v->backend))
+                    break;
                 if (depth == 0) {
                     schedule.emplace_back(size, v->scope, index);
                     jitc_var_inc_ref(index, v);
@@ -380,7 +386,10 @@ void jitc_assemble(ThreadState *ts, ScheduledGroup group) {
         kernel_param_info.push_back({ write, kind });
     };
 
-    if (jitc_is_gpu(backend)) {
+    if (jitc_is_webgpu(backend)) {
+        // The launch function appends the size to its uniform buffer
+        n_regs = 1;
+    } else if (jitc_is_gpu(backend)) {
         add_param((void *) (uintptr_t) group.size);
 
         // CUDA reserves r0..r3 for the thread-index computation (ctaid/ntid/tid)
@@ -603,6 +612,11 @@ void jitc_assemble(ThreadState *ts, ScheduledGroup group) {
         jitc_metal_assemble(ts, group, n_regs, (uint32_t) kernel_params.size());
     else
 #endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_assemble(group);
+    else
+#endif
         jitc_llvm_assemble(ts, group);
 
     // Bind the call-data buffer (built by jitc_call_upload() above and stored in
@@ -760,6 +774,12 @@ Task *jitc_run(ThreadState *ts, ScheduledGroup group) {
             ProfilerPhase profiler(profiler_region_backend_compile);
             cache_hit = jitc_metal_kernel_compile(buffer.get(), buffer.size(),
                                                   kernel_name, kernel);
+        } else
+#endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+        if (jitc_is_webgpu(ts->backend)) {
+            ProfilerPhase profiler(profiler_region_backend_compile);
+            jitc_webgpu_compile(buffer.get(), kernel);
         } else
 #endif
         {

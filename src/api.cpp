@@ -90,6 +90,10 @@ int jit_has_backend(JitBackend backend) {
             result = state.backends & (1u << (uint32_t) JitBackend::LLVM);
             break;
 
+        case JitBackend::WebGPU:
+            result = state.backends & (1u << (uint32_t) JitBackend::WebGPU);
+            break;
+
         case JitBackend::CUDA:
 #if defined(DRJIT_ENABLE_CUDA)
             result = (state.backends & (1u << (uint32_t) JitBackend::CUDA))
@@ -882,6 +886,21 @@ uint32_t jit_var_pointer(JitBackend backend, const void *value,
     return jitc_var_pointer(backend, value, dep, write);
 }
 
+uint32_t jit_var_call_inline_mask(const char *name, uint32_t self, uint32_t mask,
+                                  uint32_t size, uint32_t count) {
+    lock_guard guard(state.lock);
+    JitBackend backend = (JitBackend) jitc_var(self)->backend;
+    Ref zero = steal(jitc_var_u32(backend, 0)),
+        valid = steal(jitc_var_neq(self, zero)),
+        enabled = steal(jitc_var_and(mask, valid)),
+        active = steal(jitc_var_mask_apply(enabled, size));
+    if (jitc_flag(JitFlag::Debug))
+        active = steal(jitc_var_check_bounds(BoundsCheckType::Call, self, active, count + 1));
+    jitc_log(InfoSym, "jit_var_call(self=r%u): inline call '%s' with %u instances",
+             self, name, count);
+    return active.release();
+}
+
 uint32_t jit_var_call_input(uint32_t index) {
     lock_guard guard(state.lock);
     return jitc_var_call_input(index);
@@ -1216,6 +1235,10 @@ void jit_eval() {
 #if defined(DRJIT_ENABLE_CUDA)
     if (tl.ts_cuda)
         jitc_eval(tl.ts_cuda);
+#endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (tl.ts_webgpu)
+        jitc_eval(tl.ts_webgpu);
 #endif
     if (tl.ts_llvm)
         jitc_eval(tl.ts_llvm);

@@ -179,8 +179,12 @@ extern void jitc_var_eval_undefined(uint32_t index, Variable *v);
 /// Evaluate the variable \c index right away, if it is unevaluated/dirty.
 extern int jitc_var_eval(uint32_t index, bool raise_dirty_error = true);
 
-/// Return the pointer location of the variable, evaluate if needed
-extern uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out);
+/// Return the pointer location of the variable, evaluate if needed. Specify
+/// 'expose = false' if the pointer only identifies the array and will not be
+/// dereferenced. The WebGPU backend can then keep the contents on the device.
+extern uint32_t jitc_var_data(uint32_t index, bool eval_dirty, void **ptr_out,
+                              bool expose = true);
+
 /// Return the evaluation state of the variable
 extern VarState jitc_var_state(uint32_t index);
 /// Query details about a variable
@@ -396,6 +400,7 @@ extern const NameTable<(size_t) VarType::Count> type_name_ptx_bin;
 extern const NameTable<(size_t) VarType::Count> type_name_ptx_bin2;
 extern const NameTable<(size_t) VarType::Count> type_name_metal;
 extern const NameTable<(size_t) VarType::Count> type_name_metal_bin;
+extern const NameTable<(size_t) VarType::Count> type_name_webgpu;
 extern const NameTable<(size_t) VarType::Count> type_prefix;
 extern const char *type_size_str        [(int) VarType::Count];
 extern const char type_mangle           [(int) VarType::Count];

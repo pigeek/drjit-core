@@ -174,6 +174,14 @@ public:
     void fmt_metal(size_t nargs, size_t fmt_len, const char *fmt, ...);
 #endif
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    /**
+     * \brief WebGPU-specific formatting routine. Its syntax is described at
+     * the top of webgpu_eval.cpp.
+     */
+    void fmt_webgpu(size_t nargs, size_t fmt_len, const char *fmt, ...);
+#endif
+
     /**
      * \brief Append a formatted (printf-style) string to the buffer
      *

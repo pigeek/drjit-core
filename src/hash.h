@@ -81,6 +81,10 @@ inline size_t hash_str(const char *str) {
 /// starts at the first '{' (of its ``struct Params`` declaration) instead.
 inline XXH128_hash_t hash_kernel(const char *str, size_t size,
                                  JitBackend backend) {
+    // WGSL kernels start with the declaration of their parameters
+    if (backend == JitBackend::WebGPU)
+        return XXH128(str, size, 0);
+
     const char *offset = backend == JitBackend::Metal
                              ? strchr(str, '{')
                              : strstr(str, "body:");

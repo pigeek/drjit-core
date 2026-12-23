@@ -9,6 +9,9 @@
 
 #include "drjit-core/jit.h"
 #include "internal.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 #if defined(DRJIT_ENABLE_CUDA)
 #  include "cuda_ts.h"
 #endif
@@ -94,6 +97,10 @@ void jitc_init(uint32_t backends) {
     if ((backends & ~state.backends) == 0)
         return;
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if ((backends & (1u << (uint32_t) JitBackend::WebGPU)) && jitc_webgpu_init())
+        state.backends |= 1u << (uint32_t) JitBackend::WebGPU;
+#endif
     if ((backends & (1u << (uint32_t) JitBackend::LLVM)) && jitc_llvm_init())
         state.backends |= 1u << (uint32_t) JitBackend::LLVM;
 
@@ -256,6 +263,9 @@ void jitc_shutdown(int light) {
     }
 
     ThreadLocal &tl = jitc_thread_local();
+#if defined(DRJIT_ENABLE_WEBGPU)
+    tl.ts_webgpu = nullptr;
+#endif
     tl.ts_llvm = nullptr;
 #if defined(DRJIT_ENABLE_CUDA)
     tl.ts_cuda = nullptr;
@@ -317,6 +327,9 @@ void jitc_shutdown(int light) {
     jitc_log(Info, "jit_shutdown(light=%u): done", (uint32_t) light);
 
     if (light == 0) {
+#if defined(DRJIT_ENABLE_WEBGPU)
+        jitc_webgpu_shutdown();
+#endif
         jitc_llvm_shutdown();
 #if defined(DRJIT_ENABLE_CUDA)
         jitc_cuda_shutdown();
@@ -432,6 +445,17 @@ ThreadState *jitc_init_thread_state(JitBackend backend) {
         ts->sync_stream_event = device.sync_stream_event;
         thread_state_cuda = ts;
 #endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+    } else if (jitc_is_webgpu(backend)) {
+        if ((state.backends & (1u << (uint32_t) JitBackend::WebGPU)) == 0)
+            jitc_raise(
+                "jit_init_thread_state(): the WebGPU backend is inactive "
+                "because it has not been initialized via jit_init(), or "
+                "because no suitable device was found. A warning in the log "
+                "provides details in the latter case.");
+        ts = jitc_webgpu_thread_state();
+        thread_state_webgpu = ts;
+#endif
     } else if (jitc_is_llvm(backend)) {
         ts = new LLVMThreadState();
         if ((state.backends & (1u << (uint32_t) JitBackend::LLVM)) == 0) {
@@ -525,6 +549,12 @@ void jitc_sync_thread(ThreadState *ts) {
         return;
     }
 #endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend)) {
+        jitc_webgpu_sync();
+        return;
+    }
+#endif
     if (jitc_is_llvm(backend)) {
         Task *task = jitc_task;
         if (!task)
@@ -563,6 +593,9 @@ void jitc_sync_thread() {
     jitc_sync_thread(tl.ts_cuda);
 #endif
     jitc_sync_thread(tl.ts_llvm);
+#if defined(DRJIT_ENABLE_WEBGPU)
+    jitc_sync_thread(tl.ts_webgpu);
+#endif
 #if defined(DRJIT_ENABLE_METAL)
     jitc_sync_thread(tl.ts_metal);
 #endif
@@ -599,6 +632,10 @@ void jitc_sync_device() {
     }
 #endif
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (state.backends & (1u << (uint32_t) JitBackend::WebGPU))
+        jitc_webgpu_sync();
+#endif
     if (tl.ts_llvm) {
         std::vector<ThreadState *> tss = state.tss;
         // Release lock while synchronizing */

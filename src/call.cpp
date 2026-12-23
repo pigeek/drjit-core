@@ -57,6 +57,9 @@
 #include "util.h"
 #include "var.h"
 #include "coop_vec.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 
 std::vector<CallData *> calls_assembled;
 
@@ -334,6 +337,10 @@ void jitc_var_call(const char *name, bool symbolic, uint32_t self,
             jitc_raise("jit_var_call(): 'self' argument must be an unsigned "
                        "32-bit integer array");
     }
+
+    if (jitc_is_webgpu(backend))
+        jitc_raise("jit_var_call(): the WebGPU backend does not support indirect "
+                   "calls. Use jit_var_call_inline_mask() instead.");
 
     /* Check 'mask' */ {
         const Variable *mask_v = jitc_var(mask_);
@@ -678,7 +685,8 @@ uint32_t jitc_var_call_getter(VarType type, uint32_t count,
             gd->values[j] = borrow(vi);
         } else {
             void *ptr = nullptr;
-            gd->values[j] = steal(jitc_var_data(vi, /*eval_dirty=*/true, &ptr));
+            gd->values[j] = steal(jitc_var_data(vi, /*eval_dirty=*/true, &ptr,
+                                                /*expose=*/!jitc_is_webgpu(backend)));
         }
     }
 
@@ -686,6 +694,24 @@ uint32_t jitc_var_call_getter(VarType type, uint32_t count,
     uint32_t size = std::max(jitc_var(index)->size, jitc_var(mask)->size);
     Ref mask_2 = steal(jitc_var_mask_apply(mask, size));
     size = std::max(size, jitc_var(mask_2)->size);
+
+    if (jitc_is_webgpu(backend)) {
+        // The table below stores addresses. Compare the index to each instance.
+        uint64_t zero = 0;
+        Ref result = steal(jitc_var_literal(backend, type, &zero, size, 0));
+        for (uint32_t j = 0; j < count; ++j) {
+            if (!gd->values[j])
+                continue;
+            uint32_t slot = j + 1;
+            Ref id = steal(jitc_var_literal(backend, VarType::UInt32, &slot, 1, 0));
+            Ref match = steal(jitc_var_eq(index, id));
+            Ref active = steal(jitc_var_and(match, mask_2));
+            result = steal(jitc_var_select(active, gd->values[j], result));
+        }
+        jitc_log(Debug, "jit_var_call_getter(): r%u = getter(index=r%u, mask=r%u) as a "
+                 "sequence of comparisons", (uint32_t) result, index, mask);
+        return result.release();
+    }
 
     // Build the node by hand with LVN disabled: the value table is outside
     // 'VariableKey', so LVN could wrongly merge getters sharing [index, mask].
@@ -1289,7 +1315,7 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
 
     // Ensure input index array is fully evaluated
     void *self = nullptr;
-    Ref index_ptr = steal(jitc_var_data(index, true, &self));
+    Ref index_ptr = steal(jitc_var_data(index, true, &self, /*expose=*/false));
 
     uint32_t size = jitc_var(index)->size;
 
@@ -1315,7 +1341,13 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
 
     uint8_t *offsets = (uint8_t *) jitc_malloc(backend, offsets_size,
                                                /*shared=*/true);
+    std::unique_ptr<void, decltype(&jitc_free)> offsets_guard(offsets, jitc_free);
     uint32_t *perm = (uint32_t *) jitc_malloc(backend, perm_size);
+    std::unique_ptr<void, decltype(&jitc_free)> perm_guard(perm, jitc_free);
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_attach(perm, size, VarType::UInt32, /*initialized=*/false);
+#endif
 
     // Compute permutation
     uint32_t unique_count = jitc_block_mkperm(backend, (const uint32_t *) self,
@@ -1325,6 +1357,9 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
 
     // Register permutation variable with JIT backend and transfer ownership
     uint32_t perm_var = jitc_var_mem_map(backend, VarType::UInt32, perm, size, 1);
+
+    perm_guard.release();
+    Ref perm_owner = steal(perm_var);
 
     Variable v2;
     v2.kind = (uint32_t) VarKind::Evaluated;
@@ -1358,9 +1393,18 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
         v2.data = perm + bucket.offset;
         v2.size = bucket.size;
 
-        jitc_var_inc_ref(perm_var);
-
-        uint32_t index2 = jitc_var_new(v2);
+        uint32_t index2;
+#if defined(DRJIT_ENABLE_WEBGPU)
+        if (jitc_is_webgpu(backend) && bucket.size != size) {
+            // Bindings must be aligned, hence use a copy instead of a view
+            index2 = jitc_var_mem_copy(backend, VarType::UInt32, v2.data,
+                                       bucket.size, /*from_host=*/false);
+        } else
+#endif
+        {
+            jitc_var_inc_ref(perm_var);
+            index2 = jitc_var_new(v2);
+        }
 
         CallBucket bucket_out;
         if (domain)
@@ -1378,12 +1422,11 @@ CallBucket *jitc_var_call_reduce(JitBackend backend, const char *variant,
                    (uintptr_t) bucket_out.ptr, bucket.size);
     }
 
-    jitc_var_dec_ref(perm_var);
-
     // Cache for reuse by later calls sharing this index; freed in 'jitc_var_free()'.
     call_reduce_cache.push_back(
         CallReduceRecord{ index, unique_count_out, (CallBucket *) offsets });
 
+    offsets_guard.release();
     *bucket_count_inout = unique_count_out;
     return (CallBucket *) offsets;
 }

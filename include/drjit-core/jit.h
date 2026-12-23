@@ -56,8 +56,11 @@ enum class JitBackend : uint32_t {
     /// Metal backend (Apple Silicon GPUs, generates MSL source)
     Metal = 3,
 
+    /// WebGPU backend (native via Dawn or in the browser, generates WGSL source)
+    WebGPU = 4,
+
     /// Sentinel value (not a real backend; equals the number of backends)
-    Count = 4
+    Count = 5
 };
 
 /// Compile-time name of a JIT backend (e.g., to identify registry domains)
@@ -65,14 +68,16 @@ template <JitBackend Backend>
 constexpr const char *jit_backend_name_v =
     Backend == JitBackend::CUDA  ? "cuda"  :
     Backend == JitBackend::LLVM  ? "llvm"  :
-    Backend == JitBackend::Metal ? "metal" : "none";
+    Backend == JitBackend::Metal ? "metal" :
+    Backend == JitBackend::WebGPU ? "webgpu" : "none";
 #else
 enum JitBackend {
     JitBackendNone = 0,
     JitBackendCUDA = 1,
     JitBackendLLVM = 2,
     JitBackendMetal = 3,
-    JitBackendCount = 4
+    JitBackendWebGPU = 4,
+    JitBackendCount = 5
 };
 #endif
 
@@ -2014,6 +2019,21 @@ extern JIT_EXPORT void jit_var_cond_end(uint32_t index, uint32_t *rv_out);
  * 'symbolic' bit set that propagates into any computation referencing it.
  */
 extern JIT_EXPORT uint32_t jit_var_call_input(uint32_t index);
+
+/**
+ * \brief Prepare a call that the caller implements using conditionals
+ *
+ * The WebGPU backend cannot perform indirect calls. Instead, callers must
+ * record the \c count callables one after another, each within a conditional.
+ *
+ * This function returns a mask that selects the threads which perform a call.
+ * They have a nonzero instance ID \c self, and the call as well as any
+ * surrounding scope are active. In debug mode, it furthermore checks that the
+ * instance IDs are valid.
+ */
+extern JIT_EXPORT uint32_t jit_var_call_inline_mask(const char *name, uint32_t self,
+                                                    uint32_t mask, uint32_t size,
+                                                    uint32_t count);
 
 /**
  * \brief Inform the JIT compiler about the current instance while

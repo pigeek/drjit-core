@@ -56,10 +56,12 @@ Dr.Jit has the following features:
 
     1. NVIDIA GPUs via CUDA (compute capability 5.0 or newer),
 
-    2. Apple Silicon GPUs (M1 or newer) via Metal, and
+    2. Apple Silicon GPUs (M1 or newer) via Metal,
 
     3. CPUs via LLVM leveraging available vector instruction set extensions
-       (e.g. Neon or AVX/AVX2/AVX512).
+       (e.g. Neon or AVX/AVX2/AVX512), and
+
+    4. other GPUs and web browsers via WebGPU (experimental, disabled by default).
 
 - Captures and compiles pure arithmetic, side effects, and higher-level
   operations (loops and dynamic method dispatch) that are preserved 1:1 in

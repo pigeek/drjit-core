@@ -8,6 +8,9 @@
 */
 
 #include "internal.h"
+#if defined(DRJIT_ENABLE_WEBGPU)
+#  include "webgpu.h"
+#endif
 #include "llvm.h"
 #include "log.h"
 #include "util.h"
@@ -122,6 +125,7 @@ void* jitc_malloc(JitBackend backend, size_t size, bool shared) {
         shared = false;
 
     bool host_alloc = (backend == JitBackend::None) ||
+                      jitc_is_webgpu(backend) ||
                       (jitc_is_llvm(backend));
 
     if (!host_alloc || jitc_llvm_vector_width < 16) {
@@ -280,6 +284,10 @@ void jitc_free(void *ptr) {
 
     auto [size, backend, shared, device] = alloc_info_decode(info);
     state.alloc_usage[(int) backend] -= size;
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(backend))
+        jitc_webgpu_release(ptr);
+#endif
 
     // Look up the thread-local record once and access all fields through it
     ThreadLocal &tl = jitc_thread_local();
@@ -291,6 +299,9 @@ void jitc_free(void *ptr) {
 #endif
 #if defined(DRJIT_ENABLE_METAL)
         case JitBackend::Metal: ts = tl.ts_metal; break;
+#endif
+#if defined(DRJIT_ENABLE_WEBGPU)
+        case JitBackend::WebGPU: ts = tl.ts_webgpu; break;
 #endif
         case JitBackend::LLVM: ts = tl.ts_llvm; break;
         default: break;
@@ -346,6 +357,10 @@ void* jitc_malloc_migrate(void *ptr, JitBackend dst_backend, int move) {
                    jitc_backend_name(src_backend),
                    jitc_backend_name(dst_backend));
 
+#if defined(DRJIT_ENABLE_WEBGPU)
+    if (jitc_is_webgpu(src_backend))
+        jitc_webgpu_expose(ptr);
+#endif
     if (!jitc_is_gpu(src_backend) && !jitc_is_gpu(dst_backend)) {
         // The LLVM backend can directly use CPU buffers and vice versa
         if (move) {
@@ -492,7 +507,7 @@ void jitc_flush_malloc_cache(bool warn) {
             trim_count[(int) backend] += entries.size();
             trim_size [(int) backend] += size * entries.size();
 
-            if (backend == JitBackend::None || jitc_is_llvm(backend)) {
+            if (backend == JitBackend::None || jitc_is_llvm(backend) || jitc_is_webgpu(backend)) {
                 for (void *ptr : entries)
                     aligned_free(ptr, size);
                 continue;
@@ -563,7 +578,7 @@ int jitc_malloc_device(void *ptr) {
     auto [size, backend, shared, device] = alloc_info_decode(it->second);
     (void) size; (void) shared;
 
-    if (backend == JitBackend::None || jitc_is_llvm(backend))
+    if (backend == JitBackend::None || jitc_is_llvm(backend) || jitc_is_webgpu(backend))
         return -1;
     else
         return device;

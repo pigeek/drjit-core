@@ -2705,6 +2705,9 @@ void jitc_freeze_start(JitBackend backend, const uint32_t *inputs,
     if (jitc_flags() & (uint32_t) JitFlag::FreezingScope)
         jitc_fail("Tried to record a thread_state while inside another "
                   "FreezingScope!");
+    if (jitc_is_webgpu(backend))
+        jitc_raise("jit_freeze_start(): the WebGPU backend does not support "
+                   "frozen functions.");
 
     // Increment scope, can be used to track missing inputs
     jitc_new_scope(backend);
