@@ -2384,6 +2384,11 @@ static const char *reduce_op_symbol[(int) ReduceOp::Count] = {
 };
 
 uint32_t jitc_var_scatter_inc(uint32_t *target_p, uint32_t index, uint32_t mask) {
+    if (!index && !mask)
+        return 0;
+    if (!*target_p)
+        jitc_raise("jit_var_scatter_inc(): attempted to scatter to an empty array!");
+
     auto [var_info, index_v, mask_v] =
         jitc_var_check("jit_var_scatter_inc", index, mask);
 
